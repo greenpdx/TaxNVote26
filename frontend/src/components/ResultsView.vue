@@ -35,7 +35,9 @@ onMounted(load)
     <div class="rtop">
       <div>
         <h2 class="rtitle">People's Budget</h2>
-        <span class="rsub">FY{{ store.fiscalYear }} · trimmed mean (extremes excluded)</span>
+        <span class="rsub">
+          FY{{ store.fiscalYear }} · total budget {{ store.formatDollars(store.totalValue) }} · trimmed mean (extremes excluded)
+        </span>
       </div>
       <div class="rmeta">
         {{ count }} submission{{ count === 1 ? '' : 's' }}
@@ -46,6 +48,12 @@ onMounted(load)
     <p class="rlead">
       The aggregate of everyone's allocations — priorities set directly by taxpayers,
       with no party line and no lobbying. Hard data, not a poll.
+    </p>
+
+    <p v-if="count > 0" class="rlegend">
+      Each row shows the People's Budget dollar value and share; the
+      <span class="rlegend-tick" aria-hidden="true"></span> mark is the category's
+      original default (the enacted budget) for comparison.
     </p>
 
     <div v-if="err" class="rerr">{{ err }}</div>
@@ -64,7 +72,12 @@ onMounted(load)
 .rtop { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
 .rtitle { font-size: 18px; color: #f59e0b; }
 .rsub { font-size: 12px; color: #64748b; }
-.rlead { font-size: 13px; line-height: 1.55; color: #94a3b8; margin: 0 0 14px; max-width: 60ch; }
+.rlead { font-size: 13px; line-height: 1.55; color: #94a3b8; margin: 0 0 8px; max-width: 60ch; }
+.rlegend { font-size: 12px; line-height: 1.5; color: #64748b; margin: 0 0 14px; max-width: 60ch; }
+.rlegend-tick {
+  display: inline-block; width: 2px; height: 11px; vertical-align: -1px;
+  background: #e2e8f0; border-radius: 1px; margin: 0 2px;
+}
 .rmeta { color: #94a3b8; font-size: 13px; white-space: nowrap; }
 .rbtn { background: #1e293b; border: 1px solid #334155; color: #94a3b8; border-radius: 6px; cursor: pointer; padding: 2px 8px; }
 .rbtn:hover { background: #334155; color: #e2e8f0; }
