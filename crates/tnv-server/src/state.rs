@@ -234,6 +234,32 @@ impl AppState {
         }
     }
 
+    /// Session gate for the auth extractor: returns `(disabled, token_epoch)`
+    /// for a subject in a single query. For accounts both come from the row; for
+    /// persons the epoch is always 0. An unknown subject or DB error yields
+    /// `(true, 0)` so the request is rejected (fail closed).
+    pub async fn subject_session_state(&self, kind: &str, id: i64) -> (bool, i64) {
+        if kind == crate::models::SUBJECT_ACCOUNT {
+            let row = sqlx::query(&self.q(
+                "SELECT disabled, token_epoch FROM accounts WHERE id = ? LIMIT 1"
+            ))
+                .bind(id)
+                .fetch_optional(&self.db).await
+                .ok()
+                .flatten();
+            match row {
+                Some(r) => (
+                    r.try_get::<i64, _>("disabled").unwrap_or(1) != 0,
+                    r.try_get::<i64, _>("token_epoch").unwrap_or(0),
+                ),
+                None => (true, 0),
+            }
+        } else {
+            // Persons carry no epoch; fall back to the disabled check alone.
+            (self.subject_disabled(kind, id).await.unwrap_or(true), 0)
+        }
+    }
+
     /// True if a token id has been revoked.
     pub async fn is_token_revoked(&self, jti: &str) -> Result<bool, sqlx::Error> {
         if jti.is_empty() { return Ok(false); }

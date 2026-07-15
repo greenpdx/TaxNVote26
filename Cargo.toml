@@ -4,6 +4,10 @@ members = [
     "crates/tnv-server",
     "crates/tnv-csv-convert",
 ]
+# Vendored path dependency built as its own crate, not a workspace member.
+exclude = [
+    "third_party/axum-acl",
+]
 resolver = "2"
 
 [profile.release]

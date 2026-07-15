@@ -75,6 +75,7 @@ export async function identify(name: string, secret: string): Promise<{ token: s
 export interface PublicConfig {
   subtitle_1: string
   subtitle_2: string
+  subtitle_2_is_url: string
   lp_kicker: string
   lp_headline: string
   lp_pitch: string
@@ -105,6 +106,19 @@ export async function login(email: string, password: string): Promise<{ token: s
 
 export async function me(token: string): Promise<MeResponse> {
   const res = await fetch(`${BASE}/auth/me`, { headers: authHeaders(token) })
+  if (!res.ok) return asError(res)
+  return res.json()
+}
+
+/** Self-service: change the signed-in account's password. Returns a fresh token
+ *  (the server rotates the account's token epoch, invalidating other sessions;
+ *  this token keeps the current session signed in). */
+export async function changePassword(token: string, currentPassword: string, newPassword: string): Promise<{ token: string }> {
+  const res = await fetch(`${BASE}/auth/password`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...authHeaders(token) },
+    body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
+  })
   if (!res.ok) return asError(res)
   return res.json()
 }
@@ -380,6 +394,9 @@ export async function adminSetUserDisabled(token: string, kind: string, id: numb
 }
 export async function adminSetRole(token: string, kind: string, id: number, tier: number): Promise<void> {
   await adminReq(`/users/${kind}/${id}/role`, token, { method: 'POST', body: JSON.stringify({ tier }) })
+}
+export async function adminResetPassword(token: string, kind: string, id: number, newPassword: string): Promise<void> {
+  await adminReq(`/users/${kind}/${id}/password`, token, { method: 'POST', body: JSON.stringify({ new_password: newPassword }) })
 }
 export async function adminListTemplates(token: string): Promise<AdminTemplate[]> {
   return (await adminReq('/templates', token)).json()

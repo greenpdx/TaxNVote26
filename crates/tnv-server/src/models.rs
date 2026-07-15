@@ -96,6 +96,28 @@ pub struct LoginRequest {
     pub password: String,
 }
 
+/// Self-service password change for the authenticated account.
+#[derive(Debug, Deserialize)]
+pub struct ChangePasswordRequest {
+    pub current_password: String,
+    pub new_password: String,
+}
+
+/// Admin-initiated password reset for a target account (no current password).
+#[derive(Debug, Deserialize)]
+pub struct AdminSetPasswordRequest {
+    pub new_password: String,
+}
+
+/// Upper bound on any password we hash, so a giant body can't turn argon2 into a
+/// DoS. Mirrors the accounts.password-input cap used by the UI. Available in both
+/// build variants (the `full`-only PASSWORD_MAX stays for registration).
+pub const PASSWORD_INPUT_MAX: usize = 128;
+
+/// Rate limit for password-change / reset attempts (per IP).
+pub const RATE_PASSWORD_MAX: usize = 10;
+pub const RATE_PASSWORD_WINDOW_SECS: u64 = 900;
+
 // ─── Demo identity: name + 4-digit secret ────────────────────────
 
 #[cfg(feature = "demo")]
@@ -150,6 +172,12 @@ pub struct Claims {
     /// Token id, for revocation. Defaulted for resilience.
     #[serde(default)]
     pub jti: String,
+    /// Password/token epoch this token was minted with. Compared against the
+    /// account's current `token_epoch` on each request; a mismatch (after a
+    /// password change or admin reset) rejects the token. Defaulted so tokens
+    /// issued before this field existed decode as epoch 0.
+    #[serde(default)]
+    pub pv: i64,
     pub exp: i64,        // expiry (unix timestamp)
 }
 
@@ -338,7 +366,9 @@ pub struct SetSettingRequest {
 pub const SETTING_KEYS: &[&str] = &[
     "registration_open", "demo_identity_enabled", "maintenance_mode", "data_public",
     // Free-text header subtitles, shown publicly via /api/config/public.
-    "subtitle_1", "subtitle_2",
+    // `subtitle_2_is_url` (boolean): when on, subtitle_2 is rendered as a link to
+    // its own value instead of plain text.
+    "subtitle_1", "subtitle_2", "subtitle_2_is_url",
     // Landing-page copy (lp_*), also served by /api/config/public. Long-form,
     // so set_config allows these up to LP_VALUE_MAX chars and the admin UI edits
     // them as textareas. Multi-paragraph fields split on a blank line; lp_pillars
@@ -401,6 +431,7 @@ pub fn default_setting(key: &str) -> &'static str {
         "data_public" => "false",
         "subtitle_1" => DEFAULT_SUBTITLE_1,
         "subtitle_2" => DEFAULT_SUBTITLE_2,
+        "subtitle_2_is_url" => "false",
         "lp_kicker" => DEFAULT_LP_KICKER,
         "lp_headline" => DEFAULT_LP_HEADLINE,
         "lp_pitch" => DEFAULT_LP_PITCH,

@@ -178,6 +178,41 @@ pub async fn set_role(
     Ok(Json(json!({ "ok": true })))
 }
 
+/// Admin-initiated password reset for an account (no current password needed).
+/// Accounts only — demo PIN persons have no password.
+pub async fn reset_password(
+    State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
+    claims: Claims,
+    Path((kind, id)): Path<(String, i64)>,
+    Json(req): Json<AdminSetPasswordRequest>,
+) -> Resp<Value> {
+    require_admin(&claims)?;
+    if kind != SUBJECT_ACCOUNT {
+        return Err(err(StatusCode::BAD_REQUEST, "passwords apply to accounts only"));
+    }
+    if req.new_password.len() < PASSWORD_MIN || req.new_password.len() > PASSWORD_INPUT_MAX {
+        return Err(err(StatusCode::BAD_REQUEST, "password must be 8-128 characters"));
+    }
+    // Bump the token epoch alongside the hash so the target's existing sessions
+    // are all invalidated immediately (this is a lockout/recovery action).
+    let new_hash = crate::auth::hash_password(&req.new_password).map_err(internal)?;
+    let n = sqlx::query(&state.q(
+        "UPDATE accounts SET password_hash = ?, token_epoch = token_epoch + 1 WHERE id = ?"
+    ))
+        .bind(&new_hash)
+        .bind(id)
+        .execute(&state.db).await
+        .map_err(|e| internal(e.to_string()))?
+        .rows_affected();
+    if n == 0 {
+        return Err(err(StatusCode::NOT_FOUND, "account not found"));
+    }
+    state.audit(SUBJECT_ACCOUNT, Some(claims.sub), "admin.user.reset_password",
+        Some(SUBJECT_ACCOUNT), Some(&id.to_string()), None, Some(&ip.to_string())).await;
+    Ok(Json(json!({ "ok": true })))
+}
+
 // ─── Templates ───────────────────────────────────────────────────
 
 pub async fn list_templates(

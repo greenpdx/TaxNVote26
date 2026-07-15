@@ -7,7 +7,7 @@ use axum::Json;
 use sqlx::any::AnyPoolOptions;
 
 use crate::extract::ClientIp;
-use crate::handlers::{admin, aggregate, taxdollar};
+use crate::handlers::{admin, aggregate, auth, taxdollar};
 use crate::mailer::LogMailer;
 use crate::models::*;
 use crate::state::{AppState, DbBackend};
@@ -23,6 +23,7 @@ fn claims(sub: i64, kind: &str, tier: i32) -> Claims {
         tier,
         kind: kind.to_string(),
         jti: String::new(),
+        pv: 0,
         exp: chrono::Utc::now().timestamp() + 3600,
     }
 }
@@ -171,6 +172,116 @@ async fn config_set_is_audited_and_visible() {
     )
     .await;
     assert!(bad.is_err());
+}
+
+#[tokio::test]
+async fn admin_layer_gates_admin_routes_by_role() {
+    use axum::body::Body;
+    use axum::extract::ConnectInfo;
+    use axum::http::{Request, StatusCode};
+    use axum::routing::get;
+    use axum::Router;
+    use std::net::SocketAddr;
+    use tower::ServiceExt; // oneshot
+
+    let state = test_state().await;
+    let secret = state.jwt_secret.clone();
+
+    // Seed a real admin account so the admin request also clears the handler's
+    // Claims extractor (DB: exists + enabled + epoch matches) after the layer.
+    let admin_id = seed_account(&state, "boss", &"a".repeat(64), ADMIN_TIER).await;
+
+    // Same shape as main.rs: admin handler behind the axum-acl admin layer.
+    let app = Router::new()
+        .route("/users", get(admin::list_users))
+        .layer(crate::acl::admin_layer(secret.clone()))
+        .with_state(state.clone());
+
+    // The ACL layer's 5-tuple matcher reads the peer IP from ConnectInfo, which
+    // axum normally injects via into_make_service_with_connect_info; supply it
+    // here so the oneshot harness matches production.
+    let req = |auth: Option<String>| {
+        let mut b = Request::builder()
+            .uri("/users")
+            .method("GET")
+            .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
+        if let Some(a) = auth {
+            b = b.header("authorization", a);
+        }
+        b.body(Body::empty()).unwrap()
+    };
+    let bearer = |sub, kind: &str, tier, pv| {
+        format!("Bearer {}", crate::auth::create_jwt(sub, "x", tier, kind, pv, 3600, &secret).unwrap())
+    };
+
+    // No token → denied by the default-deny ACL table.
+    let r = app.clone().oneshot(req(None)).await.unwrap();
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+
+    // Valid non-admin account (tier 0) → denied (only ROLE_USER).
+    let r = app.clone().oneshot(req(Some(bearer(999, SUBJECT_ACCOUNT, 0, 0)))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+
+    // Demo person token → denied (never admin).
+    let r = app.clone().oneshot(req(Some(bearer(1, SUBJECT_PERSON, 0, 0)))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+
+    // Admin account (tier >= 100) → allowed through to the handler → 200.
+    let r = app.clone().oneshot(req(Some(bearer(admin_id, SUBJECT_ACCOUNT, ADMIN_TIER, 0)))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn password_change_bumps_token_epoch_and_checks_current() {
+    use sqlx::Row;
+    let state = test_state().await;
+
+    // Seed an account with a real argon2 hash so change_password can verify it.
+    let hash = crate::auth::hash_password("oldpassx").unwrap();
+    let row = sqlx::query(&state.q(
+        "INSERT INTO accounts (username, email_hash, password_hash, tier, disabled) \
+         VALUES (?, ?, ?, 0, 0) RETURNING id",
+    ))
+    .bind("changer")
+    .bind(&"f".repeat(64))
+    .bind(&hash)
+    .fetch_one(&state.db)
+    .await
+    .unwrap();
+    let id: i64 = row.try_get("id").unwrap();
+
+    // Fresh account starts at epoch 0 and is enabled.
+    let (disabled, epoch0) = state.subject_session_state(SUBJECT_ACCOUNT, id).await;
+    assert!(!disabled);
+    assert_eq!(epoch0, 0);
+
+    // Wrong current password is rejected (no epoch change).
+    let bad = auth::change_password(
+        State(state.clone()),
+        ip(),
+        claims(id, SUBJECT_ACCOUNT, 0),
+        Json(ChangePasswordRequest { current_password: "WRONGPASS".into(), new_password: "newpass12".into() }),
+    )
+    .await;
+    assert!(bad.is_err());
+    assert_eq!(state.subject_session_state(SUBJECT_ACCOUNT, id).await.1, 0);
+
+    // Correct current password succeeds and bumps the epoch → old tokens (pv=0)
+    // no longer match the account's epoch (now 1).
+    let _ = auth::change_password(
+        State(state.clone()),
+        ip(),
+        claims(id, SUBJECT_ACCOUNT, 0),
+        Json(ChangePasswordRequest { current_password: "oldpassx".into(), new_password: "newpass12".into() }),
+    )
+    .await
+    .unwrap();
+    let (_d, epoch1) = state.subject_session_state(SUBJECT_ACCOUNT, id).await;
+    assert_eq!(epoch1, 1);
+
+    // A person carries no epoch (always 0), so PIN sessions are unaffected.
+    let pid = seed_person(&state, "pat", &"a".repeat(64)).await;
+    assert_eq!(state.subject_session_state(SUBJECT_PERSON, pid).await.1, 0);
 }
 
 #[tokio::test]

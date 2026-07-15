@@ -66,6 +66,13 @@ async function toggleDisabled(u: api.AdminUser) {
 async function toggleAdmin(u: api.AdminUser) {
   try { await api.adminSetRole(tok(), u.kind, u.id, u.tier >= 100 ? 0 : 100); flash(`Role updated for ${u.name}`); await load() } catch (e) { fail(e) }
 }
+async function resetPw(u: api.AdminUser) {
+  if (u.kind !== 'account') return
+  const pw = window.prompt(`Set a new password for "${u.name}" (min 8 characters):`)
+  if (pw === null) return // cancelled
+  if (pw.length < 8) { flash('Password must be at least 8 characters.', true); return }
+  try { await api.adminResetPassword(tok(), u.kind, u.id, pw); flash(`Password reset for ${u.name}`) } catch (e) { fail(e) }
+}
 async function toggleSubHidden(s: api.AdminTaxDollar) {
   try { await api.adminSetTaxdollarHidden(tok(), s.receipt_token, !s.hidden); flash(`${s.receipt_token} ${s.hidden ? 'shown' : 'hidden'}`); await load() } catch (e) { fail(e) }
 }
@@ -80,6 +87,15 @@ async function saveSetting(s: api.SettingItem, value: string) {
 const STRING_KEYS = new Set(['subtitle_1', 'subtitle_2'])
 const isLpKey = (key: string) => key.startsWith('lp_')
 const isStringKey = (key: string) => STRING_KEYS.has(key) || isLpKey(key)
+
+// `subtitle_2_is_url` is edited as an inline checkbox on the subtitle_2 row, so
+// it is hidden from the generic settings list.
+const HIDDEN_KEYS = new Set(['subtitle_2_is_url'])
+const visibleConfig = computed(() => config.value.filter(s => !HIDDEN_KEYS.has(s.key)))
+const subtitle2IsUrl = computed(() => config.value.find(s => s.key === 'subtitle_2_is_url')?.value === 'true')
+async function setSubtitle2IsUrl(on: boolean) {
+  try { await api.adminSetConfig(tok(), 'subtitle_2_is_url', on ? 'true' : 'false'); flash(`subtitle_2_is_url = ${on}`); await load() } catch (e) { fail(e) }
+}
 </script>
 
 <template>
@@ -108,6 +124,7 @@ const isStringKey = (key: string) => STRING_KEYS.has(key) || isLpKey(key)
             <td class="row-actions">
               <button class="abtn" @click="toggleDisabled(u)">{{ u.disabled ? 'Enable' : 'Disable' }}</button>
               <button v-if="u.kind === 'account'" class="abtn" @click="toggleAdmin(u)">{{ u.tier >= 100 ? 'Revoke admin' : 'Make admin' }}</button>
+              <button v-if="u.kind === 'account'" class="abtn" @click="resetPw(u)">Reset pw</button>
             </td>
           </tr>
           <tr v-if="users.length === 0"><td colspan="5" class="muted">No users.</td></tr>
@@ -199,22 +216,29 @@ const isStringKey = (key: string) => STRING_KEYS.has(key) || isLpKey(key)
       <table class="tbl">
         <thead><tr><th>Setting</th><th>Value</th><th></th></tr></thead>
         <tbody>
-          <tr v-for="s in config" :key="s.key">
+          <tr v-for="s in visibleConfig" :key="s.key">
             <td>{{ s.key }}</td>
             <td>
               <textarea v-if="isLpKey(s.key)" class="cfg-text cfg-area" maxlength="4000" rows="4"
                         :value="s.value" placeholder="(default)"
                         @change="saveSetting(s, ($event.target as HTMLTextAreaElement).value)"></textarea>
-              <input v-else-if="isStringKey(s.key)" class="cfg-text" type="text" maxlength="256"
-                     :value="s.value" placeholder="(unset)"
-                     @change="saveSetting(s, ($event.target as HTMLInputElement).value)" />
+              <template v-else-if="isStringKey(s.key)">
+                <input class="cfg-text" type="text" maxlength="256"
+                       :value="s.value" placeholder="(unset)"
+                       @change="saveSetting(s, ($event.target as HTMLInputElement).value)" />
+                <!-- subtitle_2 opt-in: render it as a link to its own value. -->
+                <label v-if="s.key === 'subtitle_2'" class="cfg-check" title="Render subtitle 2 as a link to its value">
+                  <input type="checkbox" :checked="subtitle2IsUrl"
+                         @change="setSubtitle2IsUrl(($event.target as HTMLInputElement).checked)" /> URL
+                </label>
+              </template>
               <select v-else :value="s.value || 'false'" @change="saveSetting(s, ($event.target as HTMLSelectElement).value)">
                 <option value="true">true</option><option value="false">false</option>
               </select>
             </td>
             <td class="mono muted">{{ s.updated_at }}</td>
           </tr>
-          <tr v-if="config.length === 0"><td colspan="3" class="muted">No settings.</td></tr>
+          <tr v-if="visibleConfig.length === 0"><td colspan="3" class="muted">No settings.</td></tr>
         </tbody>
       </table>
     </div>
@@ -229,6 +253,7 @@ const isStringKey = (key: string) => STRING_KEYS.has(key) || isLpKey(key)
 .subtabs button { background: #1e293b; border: 1px solid #334155; color: #94a3b8; padding: 5px 10px; border-radius: 6px; font-size: 13px; cursor: pointer; }
 .subtabs button.active { background: #3b82f6; border-color: #3b82f6; color: #fff; font-weight: 600; }
 .cfg-text { width: 22em; max-width: 100%; background: #1e293b; border: 1px solid #334155; color: #e2e8f0; padding: 5px 8px; border-radius: 6px; font-size: 13px; }
+.cfg-check { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; color: #94a3b8; font-size: 12px; cursor: pointer; user-select: none; }
 .cfg-text:focus { outline: none; border-color: #3b82f6; }
 .cfg-area { width: 32em; resize: vertical; font-family: inherit; line-height: 1.5; }
 .tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
