@@ -62,7 +62,7 @@ pub async fn identify(
         row.try_get("id").map_err(|e| internal(e.to_string()))?
     };
 
-    let token = create_jwt(person_id, &name, 0, SUBJECT_PERSON, state.jwt_ttl_secs, &state.jwt_secret).map_err(internal)?;
+    let token = create_jwt(person_id, &name, 0, SUBJECT_PERSON, 0, state.jwt_ttl_secs, &state.jwt_secret).map_err(internal)?;
     Ok(Json(AuthResponse { token, username: name }))
 }
 

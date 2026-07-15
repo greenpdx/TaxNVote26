@@ -83,9 +83,10 @@ pub fn generate_jti() -> String {
 }
 
 /// Create a JWT token for an authenticated subject. `kind` is the subject kind
-/// ("account" or "person"); `ttl_secs` is the lifetime (kept short — a `jti` is
-/// embedded so tokens can be revoked).
-pub fn create_jwt(sub: i64, username: &str, tier: i32, kind: &str, ttl_secs: i64, secret: &str) -> Result<String, String> {
+/// ("account" or "person"); `pv` is the account's current token epoch (0 for
+/// persons); `ttl_secs` is the lifetime (kept short — a `jti` is embedded so
+/// tokens can be revoked).
+pub fn create_jwt(sub: i64, username: &str, tier: i32, kind: &str, pv: i64, ttl_secs: i64, secret: &str) -> Result<String, String> {
     let exp = chrono::Utc::now().timestamp() + ttl_secs;
     let claims = Claims {
         sub,
@@ -93,6 +94,7 @@ pub fn create_jwt(sub: i64, username: &str, tier: i32, kind: &str, ttl_secs: i64
         tier,
         kind: kind.to_string(),
         jti: generate_jti(),
+        pv,
         exp,
     };
     encode(
@@ -155,15 +157,16 @@ mod tests {
     #[test]
     fn test_jwt_roundtrip() {
         let secret = "test-secret-key";
-        let token = create_jwt(42, "shaun", 0, "account", 3600, secret).unwrap();
+        let token = create_jwt(42, "shaun", 0, "account", 7, 3600, secret).unwrap();
         let claims = verify_jwt(&token, secret).unwrap();
         assert_eq!(claims.sub, 42);
         assert_eq!(claims.username, "shaun");
+        assert_eq!(claims.pv, 7);
     }
 
     #[test]
     fn test_jwt_bad_secret() {
-        let token = create_jwt(1, "x", 0, "account", 3600, "secret1").unwrap();
+        let token = create_jwt(1, "x", 0, "account", 0, 3600, "secret1").unwrap();
         assert!(verify_jwt(&token, "secret2").is_err());
     }
 

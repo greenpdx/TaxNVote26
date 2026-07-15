@@ -184,7 +184,7 @@ pub async fn verify(
         .map_err(|e| internal(e.to_string()))?;
     let id: i64 = row.try_get("id").map_err(|e| internal(e.to_string()))?;
 
-    let token = create_jwt(id, &username, 0, SUBJECT_ACCOUNT, state.jwt_ttl_secs, &state.jwt_secret).map_err(internal)?;
+    let token = create_jwt(id, &username, 0, SUBJECT_ACCOUNT, 0, state.jwt_ttl_secs, &state.jwt_secret).map_err(internal)?;
     Ok(Json(AuthResponse { token, username }))
 }
 
@@ -201,7 +201,7 @@ pub async fn login(
     let email_h = hash_email(&req.email);
 
     let row = sqlx::query(&state.q(
-        "SELECT id, username, password_hash, tier, disabled FROM accounts WHERE email_hash = ? LIMIT 1"
+        "SELECT id, username, password_hash, tier, disabled, token_epoch FROM accounts WHERE email_hash = ? LIMIT 1"
     ))
         .bind(&email_h)
         .fetch_optional(&state.db).await
@@ -222,6 +222,7 @@ pub async fn login(
     let password_hash: String = row.try_get("password_hash").map_err(|e| internal(e.to_string()))?;
     let tier: i32 = row.try_get("tier").map_err(|e| internal(e.to_string()))?;
     let disabled: i64 = row.try_get("disabled").map_err(|e| internal(e.to_string()))?;
+    let token_epoch: i64 = row.try_get("token_epoch").map_err(|e| internal(e.to_string()))?;
 
     if !verify_password(&req.password, &password_hash) {
         return Err(bad("invalid email or password".into()));
@@ -230,8 +231,69 @@ pub async fn login(
         return Err((StatusCode::FORBIDDEN, Json(json!({"error": "account disabled"}))));
     }
 
-    let token = create_jwt(id, &username, tier, SUBJECT_ACCOUNT, state.jwt_ttl_secs, &state.jwt_secret).map_err(internal)?;
+    let token = create_jwt(id, &username, tier, SUBJECT_ACCOUNT, token_epoch, state.jwt_ttl_secs, &state.jwt_secret).map_err(internal)?;
     Ok(Json(AuthResponse { token, username }))
+}
+
+// ─── POST /api/auth/password ─────────────────────────────────────
+// Self-service password change for the signed-in account. Verifies the current
+// password, then stores a fresh argon2 hash. The caller's existing token stays
+// valid (no forced re-login).
+
+pub async fn change_password(
+    State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
+    claims: Claims,
+    Json(req): Json<ChangePasswordRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    state.rate_limit(ip, "change_password", RATE_PASSWORD_MAX, RATE_PASSWORD_WINDOW_SECS)
+        .await.map_err(too_many)?;
+
+    // Only email/password accounts have a password; demo PIN persons do not.
+    if claims.kind != SUBJECT_ACCOUNT {
+        return Err(bad("only accounts have a password".into()));
+    }
+    if req.new_password.len() < PASSWORD_MIN || req.new_password.len() > PASSWORD_INPUT_MAX {
+        return Err(bad(format!("new password must be {PASSWORD_MIN}-{PASSWORD_INPUT_MAX} characters")));
+    }
+
+    let row = sqlx::query(&state.q(
+        "SELECT password_hash FROM accounts WHERE id = ? LIMIT 1"
+    ))
+        .bind(claims.sub)
+        .fetch_optional(&state.db).await
+        .map_err(|e| internal(e.to_string()))?
+        .ok_or_else(|| bad("account not found".into()))?;
+    let current_hash: String = row.try_get("password_hash").map_err(|e| internal(e.to_string()))?;
+
+    if !verify_password(&req.current_password, &current_hash) {
+        return Err(bad("current password is incorrect".into()));
+    }
+
+    // Bump the token epoch in the same update so every previously-issued token
+    // for this account (including any other active sessions) is invalidated.
+    let new_hash = hash_password(&req.new_password).map_err(internal)?;
+    sqlx::query(&state.q(
+        "UPDATE accounts SET password_hash = ?, token_epoch = token_epoch + 1 WHERE id = ?"
+    ))
+        .bind(&new_hash)
+        .bind(claims.sub)
+        .execute(&state.db).await
+        .map_err(|e| internal(e.to_string()))?;
+
+    // Read back the new epoch and mint a fresh token so the caller stays signed
+    // in on THIS session while all other sessions are logged out.
+    let epoch_row = sqlx::query(&state.q("SELECT token_epoch FROM accounts WHERE id = ? LIMIT 1"))
+        .bind(claims.sub)
+        .fetch_one(&state.db).await
+        .map_err(|e| internal(e.to_string()))?;
+    let new_epoch: i64 = epoch_row.try_get("token_epoch").map_err(|e| internal(e.to_string()))?;
+    let token = create_jwt(claims.sub, &claims.username, claims.tier, SUBJECT_ACCOUNT,
+        new_epoch, state.jwt_ttl_secs, &state.jwt_secret).map_err(internal)?;
+
+    state.audit(SUBJECT_ACCOUNT, Some(claims.sub), "account.change_password",
+        Some(SUBJECT_ACCOUNT), Some(&claims.sub.to_string()), None, Some(&ip.to_string())).await;
+    Ok(Json(json!({ "ok": true, "token": token })))
 }
 
 // ─── GET /api/auth/me ────────────────────────────────────────────
@@ -273,13 +335,20 @@ impl axum::extract::FromRequestParts<AppState> for Claims {
         let claims = verify_jwt(token, &state.jwt_secret)
             .map_err(|e| (StatusCode::UNAUTHORIZED, Json(json!({"error": e}))))?;
 
-        // Revocation + disabled checks so an admin "force logout" or disable
-        // takes effect immediately rather than only at token expiry.
+        // Revocation + disabled + token-epoch checks so an admin "force logout",
+        // a disable, or a password change/reset takes effect immediately rather
+        // than only at token expiry.
         if state.is_token_revoked(&claims.jti).await.unwrap_or(false) {
             return Err((StatusCode::UNAUTHORIZED, Json(json!({"error": "token revoked"}))));
         }
-        if state.subject_disabled(&claims.kind, claims.sub).await.unwrap_or(true) {
+        let (disabled, epoch) = state.subject_session_state(&claims.kind, claims.sub).await;
+        if disabled {
             return Err((StatusCode::UNAUTHORIZED, Json(json!({"error": "account disabled"}))));
+        }
+        // A password change / admin reset bumps the account's epoch, so any token
+        // minted with an older epoch is now stale. (Persons have no epoch → 0.)
+        if claims.kind == SUBJECT_ACCOUNT && claims.pv != epoch {
+            return Err((StatusCode::UNAUTHORIZED, Json(json!({"error": "session expired; please sign in again"}))));
         }
         Ok(claims)
     }

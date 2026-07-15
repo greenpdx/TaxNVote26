@@ -172,6 +172,7 @@ async fn run() -> Result<(), String> {
         .route("/config/public", get(handlers::health::public_config))
         .route("/auth/login", post(handlers::auth::login))
         .route("/auth/me", get(handlers::auth::me))
+        .route("/auth/password", post(handlers::auth::change_password))
         .route("/aggregate", get(handlers::aggregate::aggregate))
         .route("/templates", get(handlers::templates::list_templates))
         .route("/templates", post(handlers::templates::create_template))
@@ -201,6 +202,7 @@ async fn run() -> Result<(), String> {
         .route("/users/{kind}/{id}/disable", post(handlers::admin::disable_user))
         .route("/users/{kind}/{id}/enable", post(handlers::admin::enable_user))
         .route("/users/{kind}/{id}/role", post(handlers::admin::set_role))
+        .route("/users/{kind}/{id}/password", post(handlers::admin::reset_password))
         .route("/templates", get(handlers::admin::list_templates))
         .route("/templates/{receipt_no}/hide", post(handlers::admin::hide_template))
         .route("/templates/{receipt_no}/unhide", post(handlers::admin::unhide_template))
@@ -322,8 +324,35 @@ async fn run_admin_cli(state: &AppState, args: &[String]) -> Result<(), String> 
             println!("Created admin account '{username}' <{email}> (tier {}).", models::ADMIN_TIER);
             Ok(())
         }
+        // Reset an existing account's password (operational recovery / lockout).
+        Some("passwd") => {
+            let email = args.get(3)
+                .ok_or("usage: tnv-server admin passwd <email> <new-password>".to_string())?;
+            let password = args.get(4)
+                .ok_or("usage: tnv-server admin passwd <email> <new-password>".to_string())?;
+            if password.len() < models::PASSWORD_MIN {
+                return Err(format!("password must be at least {} chars", models::PASSWORD_MIN));
+            }
+            let email_h = crate::auth::hash_email(email);
+            let pw_h = crate::auth::hash_password(password)?;
+            // Bump token_epoch so any existing sessions for this account are cut.
+            let n = sqlx::query(&state.q(
+                "UPDATE accounts SET password_hash = ?, token_epoch = token_epoch + 1 WHERE email_hash = ?"
+            ))
+                .bind(&pw_h)
+                .bind(&email_h)
+                .execute(&state.db).await
+                .map_err(|e| format!("passwd failed: {e}"))?
+                .rows_affected();
+            if n == 0 {
+                return Err(format!("no account found for email {email}"));
+            }
+            println!("Password updated for {email}.");
+            Ok(())
+        }
         other => Err(format!(
-            "unknown admin command: {other:?} (try: create <email> <username> <password> | promote <email>)"
+            "unknown admin command: {other:?} \
+             (try: create <email> <username> <password> | promote <email> | passwd <email> <new-password>)"
         )),
     }
 }
