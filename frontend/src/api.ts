@@ -76,6 +76,7 @@ export interface PublicConfig {
   subtitle_1: string
   subtitle_2: string
   subtitle_2_is_url: string
+  subtitle_2_url: string
   lp_kicker: string
   lp_headline: string
   lp_pitch: string

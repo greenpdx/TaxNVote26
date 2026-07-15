@@ -23,6 +23,7 @@ pub async fn public_config(State(state): State<AppState>) -> Json<Value> {
         "subtitle_1":   state.setting_str("subtitle_1", DEFAULT_SUBTITLE_1).await,
         "subtitle_2":   state.setting_str("subtitle_2", DEFAULT_SUBTITLE_2).await,
         "subtitle_2_is_url": state.setting_str("subtitle_2_is_url", "false").await,
+        "subtitle_2_url": state.setting_str("subtitle_2_url", "").await,
         "lp_kicker":    state.setting_str("lp_kicker", DEFAULT_LP_KICKER).await,
         "lp_headline":  state.setting_str("lp_headline", DEFAULT_LP_HEADLINE).await,
         "lp_pitch":     state.setting_str("lp_pitch", DEFAULT_LP_PITCH).await,

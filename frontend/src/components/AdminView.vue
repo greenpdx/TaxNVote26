@@ -88,13 +88,17 @@ const STRING_KEYS = new Set(['subtitle_1', 'subtitle_2'])
 const isLpKey = (key: string) => key.startsWith('lp_')
 const isStringKey = (key: string) => STRING_KEYS.has(key) || isLpKey(key)
 
-// `subtitle_2_is_url` is edited as an inline checkbox on the subtitle_2 row, so
-// it is hidden from the generic settings list.
-const HIDDEN_KEYS = new Set(['subtitle_2_is_url'])
+// `subtitle_2_is_url` (checkbox) and `subtitle_2_url` (link target) are edited on
+// the subtitle_2 row, so they are hidden from the generic settings list.
+const HIDDEN_KEYS = new Set(['subtitle_2_is_url', 'subtitle_2_url'])
 const visibleConfig = computed(() => config.value.filter(s => !HIDDEN_KEYS.has(s.key)))
 const subtitle2IsUrl = computed(() => config.value.find(s => s.key === 'subtitle_2_is_url')?.value === 'true')
+const subtitle2Url = computed(() => config.value.find(s => s.key === 'subtitle_2_url')?.value ?? '')
 async function setSubtitle2IsUrl(on: boolean) {
   try { await api.adminSetConfig(tok(), 'subtitle_2_is_url', on ? 'true' : 'false'); flash(`subtitle_2_is_url = ${on}`); await load() } catch (e) { fail(e) }
+}
+async function setSubtitle2Url(url: string) {
+  try { await api.adminSetConfig(tok(), 'subtitle_2_url', url); flash(`subtitle_2_url = ${url || '(unset)'}`); await load() } catch (e) { fail(e) }
 }
 </script>
 
@@ -222,15 +226,26 @@ async function setSubtitle2IsUrl(on: boolean) {
               <textarea v-if="isLpKey(s.key)" class="cfg-text cfg-area" maxlength="4000" rows="4"
                         :value="s.value" placeholder="(default)"
                         @change="saveSetting(s, ($event.target as HTMLTextAreaElement).value)"></textarea>
+              <!-- subtitle_2: text + "URL" opt-in; when on, a separate link-target
+                   field. The subtitle_2 text stays the link's visible text. -->
+              <div v-else-if="s.key === 'subtitle_2'" class="cfg-sub2">
+                <div class="cfg-sub2-row">
+                  <input class="cfg-text" type="text" maxlength="256"
+                         :value="s.value" placeholder="(unset)"
+                         @change="saveSetting(s, ($event.target as HTMLInputElement).value)" />
+                  <label class="cfg-check" title="Show subtitle 2 as a link to the URL below">
+                    <input type="checkbox" :checked="subtitle2IsUrl"
+                           @change="setSubtitle2IsUrl(($event.target as HTMLInputElement).checked)" /> URL
+                  </label>
+                </div>
+                <input v-if="subtitle2IsUrl" class="cfg-text cfg-url" type="url" maxlength="256"
+                       :value="subtitle2Url" placeholder="https://example.org (link target)"
+                       @change="setSubtitle2Url(($event.target as HTMLInputElement).value)" />
+              </div>
               <template v-else-if="isStringKey(s.key)">
                 <input class="cfg-text" type="text" maxlength="256"
                        :value="s.value" placeholder="(unset)"
                        @change="saveSetting(s, ($event.target as HTMLInputElement).value)" />
-                <!-- subtitle_2 opt-in: render it as a link to its own value. -->
-                <label v-if="s.key === 'subtitle_2'" class="cfg-check" title="Render subtitle 2 as a link to its value">
-                  <input type="checkbox" :checked="subtitle2IsUrl"
-                         @change="setSubtitle2IsUrl(($event.target as HTMLInputElement).checked)" /> URL
-                </label>
               </template>
               <select v-else :value="s.value || 'false'" @change="saveSetting(s, ($event.target as HTMLSelectElement).value)">
                 <option value="true">true</option><option value="false">false</option>
@@ -253,7 +268,11 @@ async function setSubtitle2IsUrl(on: boolean) {
 .subtabs button { background: #1e293b; border: 1px solid #334155; color: #94a3b8; padding: 5px 10px; border-radius: 6px; font-size: 13px; cursor: pointer; }
 .subtabs button.active { background: #3b82f6; border-color: #3b82f6; color: #fff; font-weight: 600; }
 .cfg-text { width: 22em; max-width: 100%; background: #1e293b; border: 1px solid #334155; color: #e2e8f0; padding: 5px 8px; border-radius: 6px; font-size: 13px; }
-.cfg-check { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; color: #94a3b8; font-size: 12px; cursor: pointer; user-select: none; }
+.cfg-check { display: inline-flex; align-items: center; gap: 4px; color: #94a3b8; font-size: 12px; cursor: pointer; user-select: none; white-space: nowrap; flex-shrink: 0; }
+/* subtitle_2 editor: text + URL checkbox on one row, link-target field below. */
+.cfg-sub2 { display: flex; flex-direction: column; gap: 6px; }
+.cfg-sub2-row { display: flex; align-items: center; gap: 10px; }
+.cfg-url { width: 22em; max-width: 100%; }
 .cfg-text:focus { outline: none; border-color: #3b82f6; }
 .cfg-area { width: 32em; resize: vertical; font-family: inherit; line-height: 1.5; }
 .tbl { width: 100%; border-collapse: collapse; font-size: 13px; }

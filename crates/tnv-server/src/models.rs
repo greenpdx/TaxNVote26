@@ -366,9 +366,9 @@ pub struct SetSettingRequest {
 pub const SETTING_KEYS: &[&str] = &[
     "registration_open", "demo_identity_enabled", "maintenance_mode", "data_public",
     // Free-text header subtitles, shown publicly via /api/config/public.
-    // `subtitle_2_is_url` (boolean): when on, subtitle_2 is rendered as a link to
-    // its own value instead of plain text.
-    "subtitle_1", "subtitle_2", "subtitle_2_is_url",
+    // `subtitle_2_is_url` (boolean): when on, subtitle_2 is rendered as a link
+    // whose text is subtitle_2 and whose target is `subtitle_2_url`.
+    "subtitle_1", "subtitle_2", "subtitle_2_is_url", "subtitle_2_url",
     // Landing-page copy (lp_*), also served by /api/config/public. Long-form,
     // so set_config allows these up to LP_VALUE_MAX chars and the admin UI edits
     // them as textareas. Multi-paragraph fields split on a blank line; lp_pillars
@@ -432,6 +432,7 @@ pub fn default_setting(key: &str) -> &'static str {
         "subtitle_1" => DEFAULT_SUBTITLE_1,
         "subtitle_2" => DEFAULT_SUBTITLE_2,
         "subtitle_2_is_url" => "false",
+        "subtitle_2_url" => "",
         "lp_kicker" => DEFAULT_LP_KICKER,
         "lp_headline" => DEFAULT_LP_HEADLINE,
         "lp_pitch" => DEFAULT_LP_PITCH,

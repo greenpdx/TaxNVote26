@@ -13,26 +13,29 @@ const session = useSessionStore()
 // Admin-configurable header subtitles (fetched publicly; defaults until loaded).
 const subtitle1 = ref('Your Tax Dollar, Your Voice')
 const subtitle2 = ref('')
-// When set by an admin, subtitle_2 is rendered as a hyperlink to its own value.
+// When set by an admin, subtitle_2 is rendered as a hyperlink: its TEXT is
+// subtitle_2 and its target is subtitle_2_url.
 const subtitle2IsUrl = ref(false)
+const subtitle2UrlRaw = ref('')
 onMounted(async () => {
   try {
     const cfg = await getPublicConfig()
     subtitle1.value = cfg.subtitle_1
     subtitle2.value = cfg.subtitle_2
     subtitle2IsUrl.value = cfg.subtitle_2_is_url === 'true'
+    subtitle2UrlRaw.value = cfg.subtitle_2_url
   } catch { /* keep defaults if the config endpoint is unreachable */ }
 })
 
 const showAccount = ref(false)
 
-// Only render subtitle_2 as a link when the admin opted in AND the value is a
-// real http(s) URL. This blocks dangerous schemes (javascript:, data:) that
+// Only render subtitle_2 as a link when the admin opted in AND subtitle_2_url is
+// a real http(s) URL. This blocks dangerous schemes (javascript:, data:) that
 // would otherwise execute in a visitor's browser via the bound href.
 const subtitle2Href = computed(() => {
   if (!subtitle2IsUrl.value) return null
   try {
-    const u = new URL(subtitle2.value)
+    const u = new URL(subtitle2UrlRaw.value)
     return u.protocol === 'http:' || u.protocol === 'https:' ? u.href : null
   } catch {
     return null
